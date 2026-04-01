@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>VR Car Simulator - Open World</title>
+  <script src="https://aframe.io/releases/1.4.2/aframe.min.js"></script>
+
+  <script>
+    // ----------------------------------------
+    // 1. WORLD GENERATOR (Spawns trees & obstacles)
+    // ----------------------------------------
+    AFRAME.registerComponent('generate-scenery', {
+      init: function() {
+        const scene = this.el;
+        // Generate 300 random "trees" or blocks
+        for(let i = 0; i < 300; i++) {
+          let x = (Math.random() - 0.5) * 300;
+          let z = (Math.random() - 0.5) * 300;
+          
+          // Keep the starting highway clear
+          if (Math.abs(x) < 8) continue;
+
+          let box = document.createElement('a-box');
+          box.setAttribute('position', `${x} 2 ${z}`);
+          
+          // Randomize between green trees and brown rocks
+          let isTree = Math.random() > 0.3;
+          box.setAttribute('color', isTree ? '#2E7D32' : '#795548');
+          box.setAttribute('height', Math.random() * 6 + 2);
+          box.setAttribute('width', Math.random() * 2 + 1);
+          box.setAttribute('depth', Math.random() * 2 + 1);
+          
+          scene.appendChild(box);
+        }
+      }
+    });
+
+    // ----------------------------------------
+    // 2. CAR PHYSICS & VR CONTROLS
+    // ----------------------------------------
+    AFRAME.registerComponent('drive-controls', {
+      init: function() {
+        // Car tuning variables
+        this.speed = 0;
+        this.maxSpeed = 0.6;
+        this.acceleration = 0.005;
+        this.friction = 0.002;
+        this.turnSpeed = 1.8;
+
+        // PC Keyboard Listeners
+        this.keys = {};
+        window.addEventListener('keydown', e => this.keys[e.code] = true);
+        window.addEventListener('keyup', e => this.keys[e.code] = false);
+
+        // VR Controller Variables
+        this.vrGas = 0;
+        this.vrSteer = 0;
+
+        // Setup VR Listeners after a slight delay to ensure controllers are loaded
+        setTimeout(() => {
+          const leftHand = document.querySelector('#leftController');
+          const rightHand = document.querySelector('#rightController');
+
+          if (rightHand) {
+            // Right Trigger = Accelerate
+            rightHand.addEventListener('triggerdown', () => this.vrGas = 1);
+            rightHand.addEventListener('triggerup', () => this.vrGas = 0);
+          }
+          if (leftHand) {
+            // Left Trigger = Brake/Reverse
+            leftHand.addEventListener('triggerdown', () => this.vrGas = -1);
+            leftHand.addEventListener('triggerup', () => this.vrGas = 0);
+
+            // Left Thumbstick = Steer
+            leftHand.addEventListener('axismove', (e) => {
+              // axis[0] is Left/Right on the thumbstick
+              this.vrSteer = e.detail.axis[0];
+            });
+          }
+        }, 1000);
+      },
+
+      tick: function() {
+        // 1. Read Inputs (Combine PC and VR)
+        let isGas = this.keys['KeyW'] || this.keys['ArrowUp'] || this.vrGas > 0;
+        let isBrake = this.keys['KeyS'] || this.keys['ArrowDown'] || this.vrGas < 0;
+        
+        // Add a small deadzone for VR thumbstick to prevent drifting
+        let steerInput = 0;
+        if (this.keys['KeyA'] || this.keys['ArrowLeft']) steerInput = -1;
+        else if (this.keys['KeyD'] || this.keys['ArrowRight']) steerInput = 1;
+        else if (Math.abs(this.vrSteer) > 0.1) steerInput = this.vrSteer;
+
+        // 2. Calculate Acceleration & Friction
+        if (isGas) {
+          this.speed += this.acceleration;
+        } else if (isBrake) {
+          this.speed -= this.acceleration;
+        } else {
+          // Apply friction to slow down when no pedals are pressed
+          if (this.speed > 0) this.speed = Math.max(0, this.speed - this.friction);
+          if (this.speed < 0) this.speed = Math.min(0, this.speed + this.friction);
+        }
+
+        // Clamp to Max Speeds (Reverse is half as fast)
+        this.speed = Math.max(-this.maxSpeed / 2, Math.min(this.maxSpeed, this.speed));
+
+        // 3. Calculate Steering (You can only steer if the car is moving)
+        if (Math.abs(this.speed) > 0.01) {
+          let rot = this.el.getAttribute('rotation');
+          // Reverse steering direction if backing up (like a real car)
+          let direction = this.speed > 0 ? 1 : -1;
+          
+          // Apply rotation
+          rot.y -= steerInput * this.turnSpeed * direction;
+          this.el.setAttribute('rotation', rot);
+
+          // Visually turn the steering wheel model
+          const wheel = document.querySelector('#steeringWheel');
+          if (wheel) {
+            wheel.setAttribute('rotation', `15 0 ${-steerInput * 60}`);
+          }
+        }
+
+        // 4. Apply Forward Movement
+        let rotY = this.el.getAttribute('rotation').y;
+        let angle = rotY * Math.PI / 180;
+        let pos = this.el.getAttribute('position');
+
+        pos.x -= Math.sin(angle) * this.speed;
+        pos.z -= Math.cos(angle) * this.speed;
+
+        this.el.setAttribute('position', pos);
+
+        // 5. Update Digital Speedometer
+        const speedText = document.querySelector('#speedText');
+        if (speedText) {
+          let displaySpeed = Math.round(Math.abs(this.speed) * 200); // Convert physics speed to fake MPH
+          speedText.setAttribute('value', `${displaySpeed} MPH`);
+          
+          // Turn text red if going very fast
+          if (displaySpeed > 100) speedText.setAttribute('color', '#FF3333');
+          else speedText.setAttribute('color', '#00FF00');
+        }
+      }
+    });
+  </script>
+</head>
+
+<body>
+<a-scene background="color: #87CEEB" generate-scenery>
+
+  <a-entity light="type: ambient; intensity: 0.7"></a-entity>
+  <a-entity light="type: directional; intensity: 0.8; castShadow: true" position="-1 5 2"></a-entity>
+
+  <a-plane position="0 0 0" rotation="-90 0 0" width="400" height="400" color="#8BC34A"></a-plane>
+  
+  <a-plane position="0 0.01 0" rotation="-90 0 0" width="10" height="400" color="#424242"></a-plane>
+  
+  <a-entity position="0 0.02 0">
+    <a-plane width="0.2" height="400" rotation="-90 0 0" material="color: white; repeat: 1 100; src: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAQCAYAAADXnMLpAAAAEklEQVR42mP8/5/hPzWAw9EDAC+1D/17vXN7AAAAAElFTkSuQmCC)"></a-plane>
+  </a-entity>
+
+
+  <a-entity id="rig" position="0 0 0" drive-controls>
+
+    <a-entity camera look-controls position="-0.4 1.3 0">
+    </a-entity>
+
+    <a-entity id="leftController" laser-controls="hand: left"></a-entity>
+    <a-entity id="rightController" laser-controls="hand: right"></a-entity>
+
+    <a-entity id="carBody" position="0 0 0">
+      
+      <a-box position="0 0.9 -0.6" width="1.8" height="0.4" depth="0.5" color="#212121"></a-box>
+      
+      <a-plane position="-0.4 1.0 -0.34" width="0.4" height="0.15" color="#111" rotation="-20 0 0">
+        <a-text id="speedText" value="0 MPH" position="0 0 0.01" align="center" width="1.5" color="#00FF00"></a-text>
+      </a-plane>
+
+      <a-entity position="-0.4 1 -0.4" rotation="15 0 0" id="steeringWheel">
+        <a-torus radius="0.18" radius-tubular="0.02" color="#424242" rotation="0 0 0"></a-torus>
+        <a-cylinder radius="0.04" height="0.2" rotation="90 0 0" position="0 0 -0.1" color="#111"></a-cylinder>
+      </a-entity>
+
+      <a-box position="0 0.6 -1.6" width="1.9" height="0.3" depth="1.8" color="#D32F2F"></a-box>
+      <a-box position="-0.7 0.6 -2.5" width="0.3" height="0.1" depth="0.1" color="#FFFDE7"></a-box>
+      <a-box position="0.7 0.6 -2.5" width="0.3" height="0.1" depth="0.1" color="#FFFDE7"></a-box>
+
+      <a-box position="-0.9 0.6 0" width="0.1" height="0.6" depth="3.2" color="#D32F2F"></a-box>
+      <a-box position="0.9 0.6 0" width="0.1" height="0.6" depth="3.2" color="#D32F2F"></a-box>
+      
+      <a-box position="0 0.7 1.2" width="1.9" height="0.4" depth="1.0" color="#D32F2F"></a-box>
+      
+      <a-plane position="0 1.25 -0.85" rotation="-30 0 0" width="1.8" height="0.6" color="#81D4FA" opacity="0.4" material="side: double"></a-plane>
+
+    </a-entity>
+
+  </a-entity>
+
+</a-scene>
+</body>
+</html>

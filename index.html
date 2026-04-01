@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>VR Boxing Game - V4 (Particles & Health Bars)</title>
+  <script src="https://aframe.io/releases/1.4.2/aframe.min.js"></script>
+
+  <script>
+    // ----------------------------------------
+    // GLOBAL GAME VARIABLES
+    // ----------------------------------------
+    let opponentHealth = 100;
+    let playerHealth = 100;
+    let comboCount = 0;
+    let lastPunchTime = 0;
+    let isGameOver = false;
+
+    // PREVENT RIGHT-CLICK MENU ON PC
+    window.addEventListener('contextmenu', function (e) {
+      e.preventDefault();
+    });
+
+    // ----------------------------------------
+    // VISUAL MANAGERS (HUD & PARTICLES)
+    // ----------------------------------------
+    function updateGlobalHUD() {
+      if (!isGameOver) {
+        document.querySelector('#hudText').setAttribute('value', `Combo: ${comboCount}`);
+      }
+      
+      // Update Visual Health Bars (Shrink and align left)
+      updateBar('#playerHealthBar', playerHealth, 0.8); // Max width 0.8
+      updateBar('#oppHealthBar', opponentHealth, 1.0);  // Max width 1.0
+    }
+
+    function updateBar(id, hp, maxWidth) {
+      const bar = document.querySelector(id);
+      if (!bar) return;
+      let percent = Math.max(0, hp / 100);
+      let newWidth = maxWidth * percent;
+      bar.setAttribute('width', Math.max(0.001, newWidth)); // Prevent width 0 errors
+      // Shift X position so the bar shrinks towards the left side
+      bar.setAttribute('position', `${(newWidth / 2) - (maxWidth / 2)} 0 0.01`);
+    }
+
+    function createParticles(targetPos, color) {
+      const scene = document.querySelector('a-scene');
+      const burst = document.createElement('a-entity');
+      burst.setAttribute('position', `${targetPos.x} ${targetPos.y} ${targetPos.z}`);
+      scene.appendChild(burst);
+
+      // Create 12 particles per hit
+      for (let i = 0; i < 12; i++) {
+        const particle = document.createElement('a-sphere');
+        particle.setAttribute('radius', '0.03');
+        particle.setAttribute('color', color);
+        particle.setAttribute('material', 'shader: flat'); // Make them glow
+
+        // Random explosion directions
+        const dx = (Math.random() - 0.5) * 1.5;
+        const dy = (Math.random() - 0.5) * 1.5;
+        const dz = (Math.random() - 0.5) * 1.5;
+
+        // Animate position outward and scale down to 0
+        particle.setAttribute('animation__pos', `property: position; to: ${dx} ${dy} ${dz}; dur: 400; easing: easeOutQuad`);
+        particle.setAttribute('animation__scale', `property: scale; to: 0 0 0; dur: 400; easing: easeOutQuad`);
+
+        burst.appendChild(particle);
+      }
+
+      // Clean up particles from the DOM after animation to save memory
+      setTimeout(() => {
+        if (burst.parentNode) burst.parentNode.removeChild(burst);
+      }, 450);
+    }
+
+    // ----------------------------------------
+    // 1. CUSTOM WASD MOVEMENT & RING COLLISION
+    // ----------------------------------------
+    AFRAME.registerComponent('rig-wasd', {
+      init: function() {
+        this.keys = {};
+        window.addEventListener('keydown', e => this.keys[e.code] = true);
+        window.addEventListener('keyup', e => this.keys[e.code] = false);
+      },
+      tick: function() {
+        if (isGameOver) return; 
+
+        const speed = 0.08; 
+        const cam = document.querySelector('a-entity[camera]');
+        if (!cam) return;
+        
+        let rot = cam.getAttribute('rotation').y;
+        let angle = rot * Math.PI / 180;
+        let dx = 0; let dz = 0;
+
+        if (this.keys['KeyW']) { dx -= Math.sin(angle); dz -= Math.cos(angle); }
+        if (this.keys['KeyS']) { dx += Math.sin(angle); dz += Math.cos(angle); }
+        if (this.keys['KeyA']) { dx -= Math.cos(angle); dz += Math.sin(angle); }
+        if (this.keys['KeyD']) { dx += Math.cos(angle); dz -= Math.sin(angle); }
+
+        if (dx !== 0 || dz !== 0) {
+          let pos = this.el.getAttribute('position');
+          pos.x += dx * speed;
+          pos.z += dz * speed;
+
+          // Clamp to Ring Bounds (-3.5 to 3.5)
+          pos.x = Math.max(-3.5, Math.min(3.5, pos.x));
+          pos.z = Math.max(-3.5, Math.min(3.5, pos.z));
+
+          this.el.setAttribute('position', pos);
+        }
+      }
+    });
+
+    // ----------------------------------------
+    // 2. OPPONENT A.I. (Movement & Punching)
+    // ----------------------------------------
+    AFRAME.registerComponent('opponent-ai', {
+      init: function() {
+        this.speed = 0.035;       
+        this.attackRange = 1.8;   
+        this.attackCooldown = 1200; 
+        this.lastAttackTime = 0;
+        
+        this.leftGlove = this.el.querySelector('.opp-left-glove');
+        this.rightGlove = this.el.querySelector('.opp-right-glove');
+      },
+      tick: function(time, timeDelta) {
+        if (isGameOver || opponentHealth <= 0 || playerHealth <= 0) return;
+
+        const rig = document.querySelector('#rig');
+        const rigPos = rig.getAttribute('position');
+        const oppPos = this.el.getAttribute('position');
+
+        const dx = rigPos.x - oppPos.x;
+        const dz = rigPos.z - oppPos.z;
+        const distance = Math.sqrt(dx * dx + dz * dz);
+
+        const angle = Math.atan2(dx, dz);
+        this.el.setAttribute('rotation', { x: 0, y: (angle * 180 / Math.PI), z: 0 });
+
+        if (distance > this.attackRange) {
+          oppPos.x += (dx / distance) * this.speed;
+          oppPos.z += (dz / distance) * this.speed;
+          this.el.setAttribute('position', oppPos);
+        } else {
+          if (time - this.lastAttackTime > this.attackCooldown) {
+            this.executePunch(time);
+          }
+        }
+      },
+      executePunch: function(time) {
+        this.lastAttackTime = time;
+
+        const isLeft = Math.random() > 0.5;
+        const glove = isLeft ? this.leftGlove : this.rightGlove;
+        const originalPos = glove.getAttribute('position');
+
+        glove.removeAttribute('animation');
+        glove.setAttribute('animation', `property: position; to: ${originalPos.x} ${originalPos.y} 1.0; dur: 150; dir: alternate; loop: 2`);
+
+        setTimeout(() => {
+          if (isGameOver || opponentHealth <= 0) return; 
+
+          playerHealth -= 10;
+          
+          // Flash screen red and generate yellow sparks at player face
+          const flash = document.querySelector('#damageFlash');
+          flash.setAttribute('opacity', '0.4');
+          setTimeout(() => flash.setAttribute('opacity', '0'), 150);
+
+          const camPos = document.querySelector('a-entity[camera]').getAttribute('position');
+          const rigPos = document.querySelector('#rig').getAttribute('position');
+          // Spawn sparks slightly in front of the player's face
+          createParticles({ x: rigPos.x, y: rigPos.y + 1.5, z: rigPos.z - 0.5 }, '#FFD700'); 
+
+          if (playerHealth <= 0) {
+            playerHealth = 0;
+            this.handlePlayerKnockout();
+          }
+          updateGlobalHUD();
+        }, 150);
+      },
+      handlePlayerKnockout: function() {
+        isGameOver = true;
+        document.querySelector('#hudText').setAttribute('value', 'YOU WERE KNOCKED OUT!\nGAME OVER');
+        document.querySelector('#hudText').setAttribute('color', '#D32F2F');
+
+        const rig = document.querySelector('#rig');
+        rig.setAttribute('animation', 'property: rotation; to: 0 0 -90; dur: 1000');
+        rig.setAttribute('animation__pos', `property: position; to: ${rig.getAttribute('position').x} 0.2 ${rig.getAttribute('position').z}; dur: 1000`);
+
+        const btn = document.querySelector('#restartBtn');
+        btn.setAttribute('visible', 'true');
+        btn.setAttribute('position', `${rig.getAttribute('position').x} 1 ${rig.getAttribute('position').z - 2}`);
+        btn.setAttribute('rotation', '0 0 -90'); 
+        btn.classList.add('clickable');
+      }
+    });
+
+    // ----------------------------------------
+    // 3. PLAYER PUNCH MECHANIC
+    // ----------------------------------------
+    AFRAME.registerComponent('glove-controller', {
+      schema: { hand: { type: 'string', default: 'left' } },
+      init: function () {
+        const handSide = this.data.hand;
+        const armAssembly = handSide === 'left' ? document.querySelector('#leftArm') : document.querySelector('#rightArm');
+
+        this.el.addEventListener('triggerdown', () => {
+          if (!isGameOver) this.executePunch(armAssembly);
+        });
+
+        window.addEventListener('mousedown', (evt) => {
+          if (isGameOver) return; 
+          if (evt.button === 0 && handSide === 'left') this.executePunch(armAssembly);
+          else if (evt.button === 2 && handSide === 'right') this.executePunch(armAssembly);
+        });
+      },
+      executePunch: function (armAssembly) {
+        const startX = armAssembly.getAttribute('position').x;
+        const startY = armAssembly.getAttribute('position').y;
+
+        armAssembly.removeAttribute('animation');
+        armAssembly.setAttribute('animation', `property: position; to: ${startX} ${startY} -0.9; dur: 80; dir: alternate; loop: 2`);
+
+        setTimeout(() => {
+          const rigPos = document.querySelector('#rig').getAttribute('position');
+          const oppPos = document.querySelector('#opponent').getAttribute('position');
+          
+          const dx = rigPos.x - oppPos.x;
+          const dz = rigPos.z - oppPos.z;
+          const distance = Math.sqrt(dx * dx + dz * dz);
+
+          if (distance < 2.5 && !isGameOver) {
+            this.registerHit(oppPos);
+          } else {
+            comboCount = 0;
+            updateGlobalHUD();
+          }
+        }, 80); 
+      },
+      registerHit: function(oppPos) {
+        const now = Date.now();
+        if (now - lastPunchTime < 1200) { comboCount++; } else { comboCount = 1; }
+        lastPunchTime = now;
+
+        opponentHealth -= 5;
+        if (opponentHealth < 0) opponentHealth = 0;
+
+        // Visual Hit Effects
+        const oppBody = document.querySelector('.opp-body');
+        oppBody.setAttribute('color', 'white');
+        setTimeout(() => oppBody.setAttribute('color', '#D32F2F'), 100);
+        
+        // Spawn red particles at opponent's chest height
+        createParticles({ x: oppPos.x, y: oppPos.y + 1, z: oppPos.z }, '#FF3333');
+
+        updateGlobalHUD();
+
+        // KNOCKOUT LOGIC
+        if (opponentHealth === 0 && !isGameOver) {
+          isGameOver = true;
+          document.querySelector('#hudText').setAttribute('value', 'KNOCKOUT!\nYOU WIN!\nMax Combo: ' + comboCount);
+          document.querySelector('#hudText').setAttribute('color', '#FFD700');
+          
+          const opponent = document.querySelector('#opponent');
+          opponent.setAttribute('animation', 'property: rotation; to: -90 0 0; dur: 500');
+          opponent.setAttribute('animation__pos', `property: position; to: ${opponent.getAttribute('position').x} 0.5 ${opponent.getAttribute('position').z - 0.5}; dur: 500`);
+
+          const btn = document.querySelector('#restartBtn');
+          btn.setAttribute('visible', 'true');
+          btn.setAttribute('rotation', '0 0 0');
+          btn.setAttribute('position', '0 2.5 -3');
+          btn.classList.add('clickable');
+        }
+      }
+    });
+
+    // ----------------------------------------
+    // 4. RESTART GAME LOGIC
+    // ----------------------------------------
+    AFRAME.registerComponent('restart-game', {
+      init: function() {
+        this.el.addEventListener('click', () => {
+           opponentHealth = 100;
+           playerHealth = 100;
+           comboCount = 0;
+           isGameOver = false;
+           
+           const opp = document.querySelector('#opponent');
+           opp.removeAttribute('animation');
+           opp.removeAttribute('animation__pos');
+           opp.setAttribute('position', '0 1 -2');
+           opp.setAttribute('rotation', '0 0 0');
+           opp.querySelector('.opp-body').setAttribute('color', '#D32F2F');
+
+           const rig = document.querySelector('#rig');
+           rig.removeAttribute('animation');
+           rig.removeAttribute('animation__pos');
+           rig.setAttribute('position', '0 1.01 2.5');
+           rig.setAttribute('rotation', '0 0 0');
+
+           this.el.setAttribute('visible', 'false');
+           this.el.setAttribute('position', '0 -10 0');
+           this.el.classList.remove('clickable');
+
+           document.querySelector('#hudText').setAttribute('color', '#FFFFFF');
+           updateGlobalHUD();
+        });
+      }
+    });
+  </script>
+</head>
+
+<body>
+<a-scene background="color: #1a1a1a" cursor="rayOrigin: mouse" raycaster="objects: .clickable">
+
+  <a-entity light="type: ambient; intensity: 0.5"></a-entity>
+  <a-entity light="type: directional; intensity: 0.8" position="0 5 2"></a-entity>
+
+  <a-box position="0 0.5 0" width="12" height="1" depth="12" color="#333333"></a-box>
+  <a-plane position="0 1.01 0" rotation="-90 0 0" width="8" height="8" color="#4287f5"></a-plane>
+
+  <a-cylinder position="-3.8 2 -3.8" radius="0.15" height="2" color="#D32F2F"></a-cylinder>
+  <a-cylinder position="3.8 2 -3.8" radius="0.15" height="2" color="#1976D2"></a-cylinder>
+  <a-cylinder position="-3.8 2 3.8" radius="0.15" height="2" color="#D32F2F"></a-cylinder>
+  <a-cylinder position="3.8 2 3.8" radius="0.15" height="2" color="#1976D2"></a-cylinder>
+
+  <a-box position="0 2.5 -3.8" width="7.6" height="0.05" depth="0.05" color="white"></a-box>
+  <a-box position="0 2.5 3.8" width="7.6" height="0.05" depth="0.05" color="white"></a-box>
+  <a-box position="-3.8 2.5 0" width="0.05" height="0.05" depth="7.6" color="white"></a-box>
+  <a-box position="3.8 2.5 0" width="0.05" height="0.05" depth="7.6" color="white"></a-box>
+
+  <a-entity id="opponent" opponent-ai position="0 1 -2">
+    <a-entity position="0 2.1 0">
+      <a-plane width="1.0" height="0.1" color="#333333" position="0 0 0"></a-plane>
+      <a-plane id="oppHealthBar" width="1.0" height="0.1" color="#FF3333" position="0 0 0.01" material="shader: flat"></a-plane>
+    </a-entity>
+
+    <a-cylinder class="opp-body" radius="0.4" height="1.4" position="0 0.7 0" color="#D32F2F"></a-cylinder>
+    <a-sphere radius="0.25" position="0 1.6 0" color="#f5cba7"></a-sphere>
+    
+    <a-sphere class="opp-left-glove" radius="0.12" position="-0.3 1 0.4" color="#212121"></a-sphere>
+    <a-sphere class="opp-right-glove" radius="0.12" position="0.3 1 0.4" color="#212121"></a-sphere>
+  </a-entity>
+
+  <a-plane id="restartBtn" restart-game position="0 -10 0" width="2" height="0.8" color="#4CAF50" visible="false">
+    <a-text value="RESTART GAME" align="center" position="0 0 0.05" color="white" scale="1.5 1.5 1.5"></a-text>
+  </a-plane>
+
+  <a-entity id="rig" position="0 1.01 2.5" rig-wasd>
+
+    <a-entity camera look-controls position="0 1.6 0">
+      
+      <a-plane id="damageFlash" position="0 0 -0.5" width="5" height="5" color="red" opacity="0" material="shader: flat; transparent: true"></a-plane>
+
+      <a-text id="hudText" 
+              value="Combo: 0" 
+              position="-0.4 0.35 -1" 
+              scale="0.4 0.4 0.4"
+              color="#FFFFFF"
+              align="left">
+      </a-text>
+      
+      <a-entity position="-0.4 0.45 -1">
+        <a-plane width="0.8" height="0.05" color="#333333" position="0 0 0"></a-plane>
+        <a-plane id="playerHealthBar" width="0.8" height="0.05" color="#4CAF50" position="0 0 0.01" material="shader: flat"></a-plane>
+      </a-entity>
+      
+      <a-entity position="0 0 -1"
+                geometry="primitive: ring; radiusInner: 0.01; radiusOuter: 0.02"
+                material="color: white; shader: flat; opacity: 0.5">
+      </a-entity>
+
+      <a-entity id="leftArm" class="arm-assembly" position="-0.3 -0.3 -0.5">
+        <a-cylinder radius="0.04" height="0.4" rotation="90 0 0" position="0 0 0.2" color="#e0ac69"></a-cylinder>
+        <a-sphere class="glove-model" radius="0.12" position="0 0 -0.05" color="#D32F2F"></a-sphere>
+      </a-entity>
+
+      <a-entity id="rightArm" class="arm-assembly" position="0.3 -0.3 -0.5">
+        <a-cylinder radius="0.04" height="0.4" rotation="90 0 0" position="0 0 0.2" color="#e0ac69"></a-cylinder>
+        <a-sphere class="glove-model" radius="0.12" position="0 0 -0.05" color="#1976D2"></a-sphere>
+      </a-entity>
+      
+    </a-entity>
+
+    <a-entity id="leftController" laser-controls="hand: left; raycaster: objects: .clickable" glove-controller="hand: left"></a-entity>
+    <a-entity id="rightController" laser-controls="hand: right; raycaster: objects: .clickable" glove-controller="hand: right"></a-entity>
+
+  </a-entity>
+
+</a-scene>
+</body>
+</html>
